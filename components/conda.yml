@@ -1,6 +1,5 @@
 name: components
 channels:
   - conda-forge
-  - defaults
 dependencies:
   - mlflow=3.3.2

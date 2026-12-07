@@ -1,7 +1,6 @@
 name: train_random_forest
 channels:
   - conda-forge
-  - defaults
 dependencies:
   - python=3.13.0
   - hydra-core=1.3.2

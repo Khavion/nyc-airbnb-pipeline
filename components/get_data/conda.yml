@@ -1,7 +1,6 @@
 name: download_file
 channels:
   - conda-forge
-  - defaults
 dependencies:
   - python=3.13.0
   - pip=24.3.1
