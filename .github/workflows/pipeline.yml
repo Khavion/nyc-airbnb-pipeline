@@ -1,0 +1,95 @@
+name: Run ML pipeline
+
+# Runs the MLflow + Hydra pipeline on a clean Ubuntu runner and logs everything to W&B.
+# Needs the repository secret WANDB_API_KEY.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "full = whole project run order (reference, sweep, prod, test, releases); custom = one mlflow run"
+        type: choice
+        options: [custom, full]
+        default: custom
+      version:
+        description: "custom mode: 'local' runs this checkout; a release tag (e.g. 1.0.1) runs mlflow run <repo> -v <tag>"
+        default: local
+      steps:
+        description: "custom mode: comma-separated steps, or all"
+        default: all
+      hydra_options:
+        description: "custom mode: extra Hydra overrides"
+        default: ""
+      post:
+        description: "custom mode: helper to run afterwards (none, tag_reference, promote_best, make_public, info)"
+        default: none
+
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      WANDB_API_KEY: ${{ secrets.WANDB_API_KEY }}
+      WANDB_PROJECT: nyc_airbnb
+      REPO_URL: https://github.com/${{ github.repository }}.git
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: environment.yml
+          activate-environment: nyc_airbnb_dev
+          conda-remove-defaults: true
+
+      - name: Check W&B login
+        run: |
+          test -n "$WANDB_API_KEY" || { echo "WANDB_API_KEY secret is missing"; exit 1; }
+          export MLFLOW_CONDA_HOME="$CONDA"
+          python scripts/wandb_ops.py info
+
+      - name: Custom run
+        if: inputs.mode == 'custom'
+        env:
+          VERSION: ${{ inputs.version }}
+          STEPS: ${{ inputs.steps }}
+          HYDRA_OPTIONS: ${{ inputs.hydra_options }}
+          POST: ${{ inputs.post }}
+        run: |
+          export MLFLOW_CONDA_HOME="$CONDA"
+          if [ "$STEPS" != "none" ]; then
+            if [ "$VERSION" = "local" ]; then
+              mlflow run . -P steps="$STEPS" -P hydra_options="$HYDRA_OPTIONS"
+            else
+              mlflow run "$REPO_URL" -v "$VERSION" -P hydra_options="$HYDRA_OPTIONS"
+            fi
+          fi
+          if [ "$POST" != "none" ]; then python scripts/wandb_ops.py "$POST"; fi
+
+      - name: Full project run
+        if: inputs.mode == 'full'
+        run: |
+          export MLFLOW_CONDA_HOME="$CONDA"
+          set -x
+          python scripts/wandb_ops.py make_public || echo "set visibility in the W&B UI"
+          # 1. Download and clean sample1, then mark the cleaned data as the reference dataset
+          mlflow run . -P steps=download,basic_cleaning
+          python scripts/wandb_ops.py tag_reference
+          # 2. Data tests, split, and a first training run with the default config
+          mlflow run . -P steps=data_check,data_split,train_random_forest
+          # 3. Hyperparameter sweep
+          mlflow run . -P steps=train_random_forest \
+            -P hydra_options="modeling.max_tfidf_features=10,15,30 modeling.random_forest.max_features=0.1,0.33,0.5,0.75,1 -m"
+          # 4. Promote the best model to prod and score it on the held-out test set
+          python scripts/wandb_ops.py promote_best
+          mlflow run . -P steps=test_regression_model
+          # 5. Release 1.0.0 on the new sample2 data (expected to fail the boundary test)
+          if mlflow run "$REPO_URL" -v 1.0.0 -P hydra_options="etl.sample='sample2.csv'"; then
+            echo "UNEXPECTED: 1.0.0 passed on sample2"
+          else
+            echo "EXPECTED: 1.0.0 failed on sample2 (test_proper_boundaries)"
+          fi
+          # 6. Release 1.0.1 with the boundary fix on sample2 (should pass end to end)
+          mlflow run "$REPO_URL" -v 1.0.1 -P hydra_options="etl.sample='sample2.csv'"
