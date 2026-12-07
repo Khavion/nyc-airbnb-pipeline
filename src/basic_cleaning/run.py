@@ -35,11 +35,6 @@ def go(args):
     df['last_review'] = pd.to_datetime(df['last_review'])
     logger.info("Converted last_review to datetime")
 
-    # Drop listings outside the NYC area (sample2.csv contains some)
-    idx = df['longitude'].between(-74.25, -73.50) & df['latitude'].between(40.5, 41.2)
-    df = df[idx].copy()
-    logger.info(f"Kept {len(df)} rows inside the NYC longitude/latitude boundaries")
-
     # Save the cleaned data
     df.to_csv('clean_sample.csv', index=False)
     logger.info("Saved clean_sample.csv")
